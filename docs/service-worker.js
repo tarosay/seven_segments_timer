@@ -7,12 +7,13 @@
     下の OPTIONAL_ASSETS に追加してください（存在しないと install が失敗しうるため）。
 */
 
-const CACHE_NAME = 'seven-seg-timer-v1';
+const CACHE_NAME = 'seven-seg-timer-prestart-v6';
 
 // ここに「必ず存在する」ファイルだけを列挙（存在しないと install が失敗します）
 const PRECACHE_URLS = [
   './',
   './index.html',
+  './countdown.wav',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

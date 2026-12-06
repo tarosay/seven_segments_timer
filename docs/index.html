@@ -325,6 +325,7 @@
         margin-left: 0;
       }
     }
+    #startBtn { min-width:9em; min-height:52px; }
   </style>
 </head>
 
@@ -341,7 +342,8 @@
           <input id="timeInput" type="text" value="0:10:0" inputmode="numeric" autocomplete="off" />
         </label>
 
-        <button id="startBtn" class="primary">スタート</button>
+        <label><input id="useLead" type="checkbox" checked>5秒の開始予告</label>
+        <button id="startBtn" class="primary">カウント開始</button>
         <button id="resetBtn">リセット</button>
 
         <div id="status" class="status">停止中</div>
@@ -358,6 +360,7 @@
     // 7セグの点灯マップ（a,b,c,d,e,f,g）
     // index: 0=a,1=b,2=c,3=d,4=e,5=f,6=g
     const DIGIT_MAP = {
+      "-": [0, 0, 0, 0, 0, 0, 1],
       "0": [1, 1, 1, 1, 1, 1, 0],
       "1": [0, 1, 1, 0, 0, 0, 0],
       "2": [1, 1, 0, 1, 1, 0, 1],
@@ -776,6 +779,12 @@
     let endAt = 0;
     let tickId = null;
 
+    const useLead = document.getElementById("useLead");
+    const idleLabel = () => useLead.checked ? "カウント開始" : "スタート";
+    useLead.addEventListener("change", () => {
+      if (!running && !paused && countdown === null) startBtn.textContent = idleLabel();
+    });
+
     function stop() {
       running = false;
       endPending = false;
@@ -784,12 +793,12 @@
         clearInterval(tickId);
         tickId = null;
       }
-      startBtn.textContent = "スタート";
+      startBtn.textContent = idleLabel();
       statusEl.textContent = "停止中";
       setCompleted(false);
     }
 
-    function start() {
+    function start(at = performance.now()) {
       setCompleted(false);
       if (remainingMs <= 0) {
         // 新規開始（入力値から開始）：warn 状態も初期化
@@ -813,7 +822,7 @@
       running = true;
       startBtn.textContent = "一時停止";
       statusEl.textContent = "動作中";
-      endAt = performance.now() + remainingMs;
+      endAt = at + remainingMs;
 
       // スタート直後に既に WARN_START_SEC 秒以内なら、ここで即 warn を開始（初回スタートで鳴らない問題対策）
       const initDispSec = Math.ceil(remainingMs / 1000);
@@ -842,7 +851,7 @@
             clearInterval(tickId);
             tickId = null;
           }
-          startBtn.textContent = "スタート";
+          startBtn.textContent = idleLabel();
           statusEl.textContent = "完了";
 
           // warnが確実に鳴りやんでから終了音へ
@@ -899,6 +908,51 @@
       } catch { /* ignore */ }
     }
 
+    const leadVoice = new Audio("./countdown.wav");
+    leadVoice.preload = "auto";
+    // Measured speech onsets (seconds) in the supplied recording.
+    const voiceCues = [0.131, 1.171, 2.126, 3.166, 4.186, 5.117];
+    let countdown = null, paused = false, unlockTimer = null;
+
+    function cancelCountdown() {
+      clearInterval(countdown);
+      clearTimeout(unlockTimer);
+      countdown = null;
+      leadVoice.pause();
+      leadVoice.currentTime = 0;
+      startBtn.disabled = false;
+    }
+
+    function beginCountdown() {
+      if (parseInputToMs(inputEl.value) <= 0) return;
+      cancelCountdown();
+      applyInputToDisplay();
+      startBtn.disabled = true;
+      statusEl.textContent = "開始予告中";
+      render("--:--:05");
+      const interval = setInterval(() => {
+        const elapsed = leadVoice.currentTime;
+        const startCue = voiceCues[5];
+        if (elapsed < startCue) {
+          const digitsSpoken = voiceCues.slice(1, 5).filter(time => elapsed >= time).length;
+          render("--:--:" + pad2(5 - digitsSpoken));
+          return;
+        }
+        clearInterval(interval);
+        countdown = null;
+        render(formatHMS(remainingMs));
+        start(performance.now() - (elapsed - startCue) * 1000);
+        unlockTimer = setTimeout(() => { startBtn.disabled = false; }, 650);
+      }, 20);
+      countdown = interval;
+      leadVoice.play().catch(() => {
+        if (countdown !== interval) return;
+        cancelCountdown();
+        applyInputToDisplay();
+        statusEl.textContent = "開始音声を再生できません。再試行してください。";
+      });
+    }
+
     // 初期化
     buildDisplay();
     fitToWidth();
@@ -907,7 +961,7 @@
 
     // 入力変更で即表示（動作中は誤動作防止で停止）
     inputEl.addEventListener("input", () => {
-      if (running) stop();
+      cancelCountdown(); paused = false; stop();
       applyInputToDisplay();
     });
 
@@ -915,22 +969,25 @@
       // ブラウザの自動再生制限対策：ユーザー操作の瞬間に音を“解錠”
       primeAudioOnce();
 
-      if (!running) {
-        // 停止中は「続き」から再開する（remainingMs を上書きしない）
-        // ただし remainingMs が 0 以下（未設定/完了）なら入力値から開始
-        if (remainingMs <= 0) {
-          remainingMs = parseInputToMs(inputEl.value);
-        }
-        render(formatHMS(remainingMs)); // 表示を整形
-        start();
-      } else {
-        // 一時停止（remainingMs は tick 側で更新済み）
-        stop();
+      if (startBtn.disabled) return;
+      if (running) {
+        remainingMs = Math.max(0, endAt - performance.now());
+        stop(); paused = remainingMs > 0;
+        startBtn.textContent = paused ? "再開" : idleLabel();
         render(formatHMS(remainingMs));
+      } else if (paused) {
+        paused = false;
+        start();
+      } else if (useLead.checked) {
+        beginCountdown();
+      } else {
+        applyInputToDisplay();
+        start();
       }
     });
 
     resetBtn.addEventListener("click", () => {
+      cancelCountdown(); paused = false;
       stop();
       applyInputToDisplay();
     });
